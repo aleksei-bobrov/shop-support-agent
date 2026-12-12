@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Secrets: never commit real keys
+.env
+
+# Generated data (rebuilt by scripts/setup.py)
+data/shop.db
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
