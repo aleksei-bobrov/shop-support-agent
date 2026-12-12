@@ -1,0 +1,83 @@
+"""SQLite access. One database file holds orders, returns, handoff tickets
+and, from Step 2 on, the policy-document chunks used for RAG."""
+
+import os
+import sqlite3
+from pathlib import Path
+
+# src/shop_agent/db.py -> parents[2] is the project root, wherever it is cloned.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DOCS_DIR = PROJECT_ROOT / "data" / "docs"
+DB_PATH = Path(os.environ.get("SHOP_DB_PATH", PROJECT_ROOT / "data" / "shop.db"))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (
+    order_number       TEXT PRIMARY KEY,          -- 'ORD-1001'
+    email              TEXT NOT NULL,             -- stored lower-case
+    customer_name      TEXT NOT NULL,
+    status             TEXT NOT NULL
+                       CHECK (status IN ('processing', 'shipped', 'delivered', 'cancelled')),
+    shipping_method    TEXT NOT NULL CHECK (shipping_method IN ('standard', 'express')),
+    carrier            TEXT,
+    tracking_number    TEXT,
+    ordered_at         TEXT NOT NULL,             -- ISO dates: '2026-12-01'
+    shipped_at         TEXT,
+    estimated_delivery TEXT,
+    delivered_at       TEXT,
+    last_scan          TEXT,                      -- latest carrier event, in words
+    last_scan_at       TEXT
+);
+
+CREATE TABLE IF NOT EXISTS order_items (
+    order_number TEXT NOT NULL REFERENCES orders (order_number),
+    sku          TEXT NOT NULL,
+    name         TEXT NOT NULL,
+    qty          INTEGER NOT NULL CHECK (qty > 0),
+    price_cents  INTEGER NOT NULL CHECK (price_cents >= 0),
+    final_sale   INTEGER NOT NULL DEFAULT 0 CHECK (final_sale IN (0, 1)),
+    PRIMARY KEY (order_number, sku)
+);
+
+CREATE TABLE IF NOT EXISTS returns (
+    rma          TEXT PRIMARY KEY,                -- 'RMA-7F3A21C9'
+    order_number TEXT NOT NULL REFERENCES orders (order_number),
+    sku          TEXT NOT NULL,
+    reason       TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'requested',
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS handoffs (
+    ticket_id    TEXT PRIMARY KEY,                -- 'T-0001'
+    session_id   TEXT NOT NULL,                   -- Telegram chat ID
+    reason       TEXT NOT NULL,
+    category     TEXT,                            -- Step 7 classifier label
+    order_number TEXT,
+    issue        TEXT NOT NULL,
+    done_so_far  TEXT,
+    transcript   TEXT NOT NULL,                   -- JSON list of [role, text]
+    status       TEXT NOT NULL DEFAULT 'open',
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS verification_failures (
+    session_id TEXT NOT NULL,
+    failed_at  TEXT NOT NULL
+);
+"""
+
+
+def connect(path: Path | str = DB_PATH) -> sqlite3.Connection:
+    """Open the database. Rows behave like dicts: row["email"].
+
+    Open a new connection per call (per tool call later on): SQLite
+    connections should not be shared between threads.
+    """
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)

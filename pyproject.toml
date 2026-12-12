@@ -12,6 +12,12 @@ dependencies = [
     "python-dotenv>=1.0",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
 # A build system makes `src/shop_agent` an installable package, so
 # `uv sync` installs it in editable mode and `import shop_agent` works
 # from scripts/, tests/ and the Streamlit app without path hacks.
