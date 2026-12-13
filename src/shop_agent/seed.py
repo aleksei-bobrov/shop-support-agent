@@ -14,17 +14,27 @@ def _day(offset: int | None, today: date) -> str | None:
 
 
 def seed(path: Path | str = DB_PATH, today: date | None = None) -> int:
-    """Delete the database file, recreate the schema and insert the demo orders.
+    """Reset orders, returns, tickets and verification failures, then insert the demo orders.
 
+    Document chunks (Step 2) are kept, so there is no need to re-embed after seeding.
     Returns the number of orders written.
     """
     today = today or date.today()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.unlink(missing_ok=True)
 
     conn = connect(path)
     try:
+        # Children before parents, because foreign keys are enforced.
+        conn.executescript(
+            """
+            DROP TABLE IF EXISTS order_items;
+            DROP TABLE IF EXISTS returns;
+            DROP TABLE IF EXISTS handoffs;
+            DROP TABLE IF EXISTS verification_failures;
+            DROP TABLE IF EXISTS orders;
+            """
+        )
         create_schema(conn)
         for o in ORDERS:
             conn.execute(

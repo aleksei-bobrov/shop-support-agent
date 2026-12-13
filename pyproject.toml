@@ -9,7 +9,11 @@ dependencies = [
     "langchain>=1.0",
     "langchain-openrouter>=0.2",
     "langchain-openai>=1.0",
+    "langchain-text-splitters>=0.3",
+    "langgraph>=1.0",
+    "numpy>=1.26",
     "python-dotenv>=1.0",
+    "python-telegram-bot>=22.0",
 ]
 
 [project.optional-dependencies]

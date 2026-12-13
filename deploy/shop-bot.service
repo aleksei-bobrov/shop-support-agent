@@ -1,0 +1,22 @@
+[Unit]
+Description=Fernhollow Outdoor support bot (Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=shopbot
+Group=shopbot
+WorkingDirectory=/opt/shopbot/app
+ExecStart=/opt/shopbot/app/.venv/bin/python -m shop_agent.telegram_bot
+# Print log lines to the journal as they happen
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+# Hardening: no privilege gain, no access to /home, system files read-only
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

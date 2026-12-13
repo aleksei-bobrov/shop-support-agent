@@ -1,6 +1,6 @@
 # Shop Support Agent
 
-A LangChain agent for a fictional online shop. It answers shipping, returns and product questions from the shop's policy documents (RAG over SQLite) and shows its sources, looks up orders only after checking the order number and email, starts returns, and hands the chat to a human with a short summary when it is unsure or the customer is angry.
+A LangChain agent for a fictional online shop. It answers shipping, returns and product questions from the shop's policy documents (RAG over SQLite) and shows its sources, looks up orders only after checking the order number and email, starts returns, and hands the chat to a human with a short summary when it is unsure or the customer is angry. Customers talk to it through a Telegram bot running on a VPS.
 
 > Work in progress: built step by step. This README grows with each step.
 
@@ -12,9 +12,17 @@ Requires Python 3.12+ and an [OpenRouter](https://openrouter.ai) API key.
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env            # then fill in OPENROUTER_API_KEY and AGENT_MODEL
-python scripts/smoke_test.py    # Step 0: model call, tool call, embeddings
-python scripts/seed.py          # Step 1: demo orders into data/shop.db
-pytest                          # consistency tests, no API calls
+python scripts/smoke_test.py    # model call, tool call, embeddings
+python scripts/setup.py         # demo orders + embedded policy sections into data/shop.db
+pytest                          # tests, no API calls
+python scripts/chat.py          # chat with the agent in the terminal (--debug shows tools and cost)
+```
+
+Try retrieval on its own:
+
+```bash
+python scripts/search.py "can I return socks?"
+python scripts/calibrate.py     # picks the relevance cut-off, writes evals/retrieval_calibration.md
 ```
 
 With [uv](https://docs.astral.sh/uv/) instead: `uv sync --extra dev`, then prefix the commands with `uv run`.
@@ -23,16 +31,71 @@ With [uv](https://docs.astral.sh/uv/) instead: `uv sync --extra dev`, then prefi
 
 Fernhollow Outdoor is an invented outdoor-gear shop. Its three policy documents live in `data/docs/`, and [data/README.md](data/README.md) lists the demo orders, what each one is for, and the topics the documents leave out on purpose.
 
+## How retrieval works
+
+1. `scripts/ingest.py` splits each document at its `##` headings with LangChain's `MarkdownHeaderTextSplitter`, so one chunk is one policy section, such as "Returns and refunds policy › Refunds".
+2. Each chunk is embedded together with its heading through OpenRouter and stored in the `doc_chunks` table as float32 bytes.
+3. For each question, SQLite ranks every chunk with a `cosine()` function registered from Python: `SELECT …, cosine(embedding, ?) AS score FROM doc_chunks ORDER BY score DESC LIMIT 4`. With a few dozen chunks an exact scan is instant, so no vector extension is needed.
+4. Hits below the cut-off (`MIN_SCORE` in `rag.py`, chosen with `scripts/calibrate.py`) are dropped. If nothing is left, the tool answers `NO_RELEVANT_DOCUMENTS`, and the agent must not answer from memory.
+5. The `search_policies` tool returns tagged text (`[S12] …`) for the model and the raw hits as a LangChain artifact for the app, so sources shown to users come from data, not from what the model claims.
+
+Calibration on 22 questions ([table](evals/retrieval_calibration.md)): the expected section ranks in the top 3 for 12 of 12 answerable questions, and first for 10. Scores of answerable and unanswerable questions overlap at the edges (0.340 vs 0.366), so the cut-off of 0.33 favors recall; near-topic gaps such as price matching reach the model, which must say it can't confirm them.
+
+## How the agent works
+
+- `agent.py` builds one LangChain `create_agent` with the tools and the system prompt in `prompts.py`, plus an in-memory checkpointer that keeps each conversation's history by `thread_id` (one per Telegram chat).
+- The prompt's rules: search before answering any policy or product question, answer only from the returned sections, cite their tags, and say "I can't confirm that" instead of guessing.
+- `ask(session_id, text)` returns the answer, the cited sources, the tool calls and the OpenRouter cost of the turn. Sources are taken from the search tool's artifacts; a tag the model cites but no search returned is reported as unverified, never shown as a source.
+- `MAX_STEPS = 12` caps model and tool steps per turn, so a confused model can't loop forever.
+
+## Telegram bot
+
+`python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs two more lines in `.env`: `TELEGRAM_BOT_TOKEN` from @BotFather and an `ACCESS_CODE`.
+
+- Only chats that opened the invitation link `t.me/<bot>?start=<ACCESS_CODE>` are served; other messages never reach the model, so they cost nothing. The bot prints the link when it starts.
+- Each answer ends with its sources. `/reset` starts a new conversation.
+- Server logs record tools, sources, cost and latency per message, not what customers wrote.
+- Only one copy may poll a token at a time: stop the local bot before the VPS service starts.
+
+## Deploy on a VPS (Ubuntu 24.04, systemd)
+
+The bot runs as `shopbot`, a system user with no password, no login shell and no `sudo`, from `/opt/shopbot/app`.
+
+```bash
+# once, as your admin user
+sudo apt update && sudo apt install -y git python3-venv
+sudo useradd --system --create-home --home-dir /opt/shopbot --shell /usr/sbin/nologin shopbot
+sudo -u shopbot -H bash                  # a shell as shopbot
+cd ~ && git clone https://github.com/aleksei-bobrov/shop-support-agent.git app && cd app
+python3 -m venv .venv && .venv/bin/pip install -e .
+install -m 600 .env.example .env && nano .env
+exit
+
+# every deploy, including the first
+sudo bash /opt/shopbot/app/deploy/deploy.sh
+sudo journalctl -u shop-bot -f           # logs, including the invitation link
+```
+
+`deploy/deploy.sh` pulls the code, installs dependencies, rebuilds the demo data, installs `deploy/shop-bot.service` and restarts the bot. The service restarts the bot after a crash or reboot and runs it with systemd hardening: no privilege gain, no access to `/home`, system files read-only.
+
 ## Project structure
 
 ```text
 data/docs/                    # shipping, returns and product documents (the RAG sources)
 data/README.md                # demo orders to try, written by scripts/seed.py
 src/shop_agent/llm.py         # the only module that talks to OpenRouter
-src/shop_agent/db.py          # SQLite schema and connection
+src/shop_agent/db.py          # SQLite schema, connection, cosine() for SQL
+src/shop_agent/rag.py         # split, embed and store sections; search with a cut-off
+src/shop_agent/tools.py       # tools the agent can call: search_policies so far
+src/shop_agent/prompts.py     # the system prompt
+src/shop_agent/agent.py       # create_agent wiring and ask()
+src/shop_agent/access.py      # invitation-code allowlist for the bot
+src/shop_agent/telegram_bot.py  # Telegram front end
 src/shop_agent/demo_data.py   # demo orders, one per scenario
-src/shop_agent/seed.py        # rebuilds data/shop.db
-scripts/                      # smoke_test.py, seed.py
+src/shop_agent/seed.py        # resets the demo orders
+scripts/                      # smoke_test, seed, ingest, setup, search, calibrate, chat
+deploy/                       # shop-bot.service (systemd), deploy.sh
+evals/                        # retrieval_calibration.md (written by scripts/calibrate.py)
 tests/                        # pytest, no API calls
 ```
 

@@ -1,6 +1,7 @@
-"""Step 1: rebuild data/shop.db with the demo orders and write data/README.md.
+"""Step 1: reset the demo orders in data/shop.db and write data/README.md.
 
-Safe to run any time; it starts from an empty database.
+Safe to run any time: it resets orders, returns, tickets and verification
+failures, and keeps the document chunks from Step 2.
 
 Run from the project root:
 

@@ -5,6 +5,8 @@ import os
 import sqlite3
 from pathlib import Path
 
+import numpy as np
+
 # src/shop_agent/db.py -> parents[2] is the project root, wherever it is cloned.
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = PROJECT_ROOT / "data" / "docs"
@@ -64,11 +66,42 @@ CREATE TABLE IF NOT EXISTS verification_failures (
     session_id TEXT NOT NULL,
     failed_at  TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS allowed_chats (
+    chat_id    TEXT PRIMARY KEY,                  -- Telegram chat that opened the invitation link
+    allowed_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS doc_chunks (
+    id          INTEGER PRIMARY KEY,              -- shown to the model as [S<id>]
+    doc         TEXT NOT NULL,                    -- 'returns-policy.md'
+    title       TEXT NOT NULL,                    -- 'Returns and refunds policy'
+    section     TEXT NOT NULL,                    -- 'Refunds'
+    text        TEXT NOT NULL,                    -- the section's text, without its heading
+    embedding   BLOB NOT NULL,                    -- float32 vector of "title › section\\ntext"
+    embed_model TEXT NOT NULL                     -- model that made the vector
+);
 """
+
+
+def to_blob(vector) -> bytes:
+    """Store an embedding as raw float32 bytes (4 bytes per number)."""
+    return np.asarray(vector, dtype=np.float32).tobytes()
+
+
+def _cosine(a: bytes, b: bytes) -> float:
+    """Cosine similarity of two stored vectors: 1 = same direction, 0 = unrelated."""
+    x = np.frombuffer(a, dtype=np.float32)
+    y = np.frombuffer(b, dtype=np.float32)
+    denominator = float(np.linalg.norm(x) * np.linalg.norm(y))
+    return float(x @ y) / denominator if denominator else 0.0
 
 
 def connect(path: Path | str = DB_PATH) -> sqlite3.Connection:
     """Open the database. Rows behave like dicts: row["email"].
+
+    Registers cosine() so SQL can rank document chunks:
+        SELECT ..., cosine(embedding, ?) AS score FROM doc_chunks ORDER BY score DESC
 
     Open a new connection per call (per tool call later on): SQLite
     connections should not be shared between threads.
@@ -76,6 +109,7 @@ def connect(path: Path | str = DB_PATH) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.create_function("cosine", 2, _cosine, deterministic=True)
     return conn
 
 
