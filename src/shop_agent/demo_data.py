@@ -51,6 +51,14 @@ def describe_state(order: DemoOrder) -> str:
     return f"Shipped, {-order.estimated} days past its delivery estimate"
 
 
+def demo_orders_text() -> str:
+    """The list testers see after /orders: which order and email to try, and what for."""
+    lines = [
+        f"{o.order_number}  {o.email}\n   {describe_state(o)}. {o.try_this}." for o in ORDERS
+    ]
+    return "Demo orders to try (give the bot the order number and the email):\n\n" + "\n\n".join(lines)
+
+
 ORDERS: tuple[DemoOrder, ...] = (
     DemoOrder(
         "ORD-1001", "maya.chen@example.com", "Maya Chen", "delivered", "standard",

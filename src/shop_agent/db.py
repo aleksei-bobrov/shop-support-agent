@@ -63,8 +63,8 @@ CREATE TABLE IF NOT EXISTS handoffs (
 );
 
 CREATE TABLE IF NOT EXISTS verification_failures (
-    session_id TEXT NOT NULL,
-    failed_at  TEXT NOT NULL
+    chat_id   TEXT NOT NULL,                      -- who failed; /reset doesn't clear it
+    failed_at TEXT NOT NULL                       -- UTC timestamp
 );
 
 CREATE TABLE IF NOT EXISTS daily_usage (

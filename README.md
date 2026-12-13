@@ -15,7 +15,7 @@ cp .env.example .env            # then fill in OPENROUTER_API_KEY and AGENT_MODE
 python scripts/smoke_test.py    # model call, tool call, embeddings
 python scripts/setup.py         # demo orders + embedded policy sections into data/shop.db
 pytest                          # tests, no API calls
-python scripts/chat.py          # chat with the agent in the terminal (--debug shows tools and cost)
+python scripts/chat.py          # chat in the terminal; /orders lists demo orders, --debug shows tools and cost
 ```
 
 Try retrieval on its own:
@@ -48,12 +48,23 @@ Calibration on 22 questions ([table](evals/retrieval_calibration.md)): the expec
 - `ask(session_id, text)` returns the answer, the cited sources, the tool calls and the OpenRouter cost of the turn. Sources are taken from the search tool's artifacts; a tag the model cites but no search returned is reported as unverified, never shown as a source.
 - `MAX_STEPS = 12` caps model and tool steps per turn, so a confused model can't loop forever.
 
+## Orders and returns
+
+The agent has two order tools, `lookup_order` and `start_return`. Their rules live in `orders.py`, in plain Python with unit tests; the prompt only explains them.
+
+- **Verification in SQL.** An order comes back only when the order number and the email match the same row. A wrong email and an unknown order number get the same `NOT_VERIFIED` answer, so nobody can probe which order numbers exist. The email is never echoed back.
+- **Lock.** Three failed verifications from one chat within 24 hours lock order tools for that chat; `/reset` doesn't clear the lock.
+- **Session context.** Each call passes a `Session` (conversation ID and chat ID) through LangChain's `context_schema`; tools read it with `ToolRuntime`, so the model can neither see nor change who it is talking to.
+- **Dates in code.** `lookup_order` returns days since delivery, the end of the return window and business days past the delivery estimate, so the model never does date arithmetic.
+- **Return rules in code.** `start_return` re-verifies the order and checks, in order: delivered, within 30 days, item in the order, not final sale, no earlier return. Only then does it save a return number (RMA). A test fails if `returns-policy.md` stops saying 30 days.
+- **Confirmation.** The prompt makes the agent restate the item and reason and wait for a yes before calling `start_return`.
+
 ## Telegram bot
 
 `python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs `TELEGRAM_BOT_TOKEN` from @BotFather in `.env`.
 
 - Anyone can find the bot and chat with it. Daily limits cap the cost: `DAILY_LIMIT_PER_CHAT` messages per chat (default 50) and `DAILY_LIMIT_TOTAL` for all chats together (default 500). Over the limit, the bot replies politely without calling the model. The OpenRouter key's credit limit is the last line of defense.
-- Each answer ends with its sources. `/reset` starts a new conversation.
+- Each answer ends with its sources. `/orders` lists demo orders and emails to try; `/reset` starts a new conversation.
 - Server logs record tools, sources, cost and latency per message, not what customers wrote.
 - Only one copy may poll a token at a time: stop the local bot before the VPS service starts.
 
@@ -86,7 +97,8 @@ data/README.md                # demo orders to try, written by scripts/seed.py
 src/shop_agent/llm.py         # the only module that talks to OpenRouter
 src/shop_agent/db.py          # SQLite schema, connection, cosine() for SQL
 src/shop_agent/rag.py         # split, embed and store sections; search with a cut-off
-src/shop_agent/tools.py       # tools the agent can call: search_policies so far
+src/shop_agent/tools.py       # tools the agent can call: search_policies, lookup_order, start_return
+src/shop_agent/orders.py      # verification, lock and return rules, enforced in code
 src/shop_agent/prompts.py     # the system prompt
 src/shop_agent/agent.py       # create_agent wiring and ask()
 src/shop_agent/limits.py      # daily message limits for the bot

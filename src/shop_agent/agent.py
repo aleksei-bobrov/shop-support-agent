@@ -10,9 +10,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from shop_agent.llm import chat_model
 from shop_agent.prompts import SYSTEM_PROMPT
-from shop_agent.tools import search_policies
+from shop_agent.tools import Session, lookup_order, search_policies, start_return
 
-TOOLS = [search_policies]
+TOOLS = [search_policies, lookup_order, start_return]
 MAX_STEPS = 12  # model and tool steps per turn; stops a runaway loop
 _TAG = re.compile(r"\[S(\d+)\]")
 
@@ -24,16 +24,19 @@ class Reply:
     tool_calls: list[tuple[str, dict]] = field(default_factory=list)  # (tool name, arguments)
     cost: float = 0.0  # OpenRouter cost of this turn's model calls, in USD
     unverified_tags: list[int] = field(default_factory=list)  # cited tags no search returned
+    tool_results: list[tuple[str, str]] = field(default_factory=list)  # (tool name, what it returned)
 
 
 def build_agent(model=None):
     """The checkpointer keeps each conversation's history in memory, keyed by thread_id.
-    It is lost on restart, which is fine for a demo."""
+    It is lost on restart, which is fine for a demo. context_schema declares the
+    Session that every call passes in and the tools read through ToolRuntime."""
     return create_agent(
         model=model or chat_model(),
         tools=TOOLS,
         system_prompt=SYSTEM_PROMPT,
         checkpointer=InMemorySaver(),
+        context_schema=Session,
     )
 
 
@@ -48,14 +51,19 @@ def get_agent():
     return _agent
 
 
-def ask(session_id: str, text: str, agent=None) -> Reply:
+def ask(session_id: str, text: str, agent=None, chat_id: str | None = None) -> Reply:
     """Send one customer message and return the answer with its sources.
 
-    session_id keeps conversations apart: one per Telegram chat or terminal session.
+    session_id keeps conversations apart (one per Telegram chat, new after /reset);
+    chat_id says who is talking, for verification locks. It defaults to session_id.
     """
     agent = agent or get_agent()
     config = {"configurable": {"thread_id": session_id}, "recursion_limit": MAX_STEPS}
-    result = agent.invoke({"messages": [{"role": "user", "content": text}]}, config)
+    result = agent.invoke(
+        {"messages": [{"role": "user", "content": text}]},
+        config,
+        context=Session(session_id=session_id, chat_id=chat_id or session_id),
+    )
     return summarize_turn(result["messages"])
 
 
@@ -85,6 +93,7 @@ def summarize_turn(messages: list[BaseMessage]) -> Reply:
         tool_calls=[(c["name"], c["args"]) for m in turn if isinstance(m, AIMessage) for c in m.tool_calls],
         cost=sum(float(m.response_metadata.get("cost") or 0) for m in turn if isinstance(m, AIMessage)),
         unverified_tags=[i for i in cited if i not in retrieved],
+        tool_results=[(m.name, _plain_text(m.content)) for m in turn if isinstance(m, ToolMessage)],
     )
 
 

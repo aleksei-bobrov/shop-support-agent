@@ -5,11 +5,16 @@ The fake model replays the messages we give it, so these tests check our code
 Judgment is what the Step 6 evals measure with a real model.
 """
 
+import json
+from datetime import date
+
+import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from shop_agent import rag
+from shop_agent import db, rag
 from shop_agent.agent import ask, build_agent, summarize_turn
+from shop_agent.seed import seed
 
 HIT = {
     "id": 7, "doc": "returns-policy.md", "title": "Returns and refunds policy",
@@ -76,3 +81,42 @@ def test_answer_text_from_content_blocks():
     messages = [HumanMessage("Hi"), AIMessage(content=[{"type": "text", "text": "Hello "},
                                                        {"type": "text", "text": "there"}])]
     assert summarize_turn(messages).text == "Hello there"
+
+
+# Step 4: order tools, run through the real agent loop with a seeded test database.
+
+def lookup_call(email: str, call_id: str) -> AIMessage:
+    return AIMessage(content="", tool_calls=[
+        {"name": "lookup_order", "args": {"order_number": "ORD-1001", "email": email}, "id": call_id}
+    ])
+
+
+@pytest.fixture
+def seeded_db(tmp_path, monkeypatch):
+    path = tmp_path / "shop.db"
+    seed(path, today=date.today())
+    monkeypatch.setattr(db, "DB_PATH", path)  # the order tools look it up at call time
+    return path
+
+
+def test_lookup_returns_the_order_when_number_and_email_match(seeded_db):
+    model = ScriptedModel(messages=iter([
+        lookup_call("maya.chen@example.com", "c1"),
+        AIMessage(content="Your order was delivered 5 days ago."),
+    ]))
+    reply = ask("s1", "Where is ORD-1001? maya.chen@example.com", agent=build_agent(model), chat_id="chat-1")
+    name, result = reply.tool_results[0]
+    view = json.loads(result)
+    assert name == "lookup_order"
+    assert view["status"] == "delivered" and view["days_since_delivery"] == 5
+    assert "email" not in result
+
+
+def test_three_wrong_emails_lock_the_chat(seeded_db):
+    model = ScriptedModel(messages=iter([
+        *[lookup_call(f"guess{n}@example.com", f"c{n}") for n in range(4)],
+        AIMessage(content="I couldn't verify those details."),
+    ]))
+    reply = ask("s2", "ORD-1001, maybe one of my emails", agent=build_agent(model), chat_id="chat-2")
+    outcomes = [result.split(":")[0] for _, result in reply.tool_results]
+    assert outcomes == ["NOT_VERIFIED", "NOT_VERIFIED", "NOT_VERIFIED", "LOCKED"]

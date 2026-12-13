@@ -24,13 +24,15 @@ from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandl
 from shop_agent import limits
 from shop_agent.agent import Reply, ask
 from shop_agent.db import connect, create_schema
+from shop_agent.demo_data import demo_orders_text
 
 log = logging.getLogger("shop_bot")
 
 WELCOME = (
     "Hi! I'm the support assistant of Fernhollow Outdoor, a demo shop.\n\n"
     "Ask me about shipping, returns or our products, for example "
-    "\"How long do refunds take?\" or \"Can I return socks?\"\n\n"
+    "\"How long do refunds take?\" or \"Can I return socks?\" "
+    "I can also check an order or start a return: send /orders for demo orders to try.\n\n"
     "Send /reset to start a new conversation."
 )
 ERROR_REPLY = "Sorry, something went wrong on my side. Please try again in a moment."
@@ -66,6 +68,10 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text("New conversation started.")
 
 
+async def show_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(demo_orders_text())
+
+
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     blocked = limits.check_and_count(chat_id)
@@ -78,7 +84,9 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     started = time.monotonic()
     try:
         # The agent is synchronous; run it in a thread so the bot stays responsive.
-        reply = await asyncio.to_thread(ask, session_id(chat_id, context.chat_data), update.message.text)
+        reply = await asyncio.to_thread(
+            ask, session_id(chat_id, context.chat_data), update.message.text, chat_id=str(chat_id)
+        )
     except Exception:
         log.exception("agent failed for chat %s", chat_id)
         await update.message.reply_text(ERROR_REPLY)
@@ -112,6 +120,7 @@ def main() -> None:
     app = Application.builder().token(token).post_init(_announce).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("reset", reset))
+    app.add_handler(CommandHandler("orders", show_orders))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
