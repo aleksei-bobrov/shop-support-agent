@@ -16,6 +16,7 @@ python scripts/smoke_test.py    # model call, tool call, embeddings
 python scripts/setup.py         # demo orders + embedded policy sections into data/shop.db
 pytest                          # tests, no API calls
 python scripts/chat.py          # chat in the terminal; /orders lists demo orders, --debug shows tools and cost
+python -m evals.run             # 48 eval conversations with AGENT_MODEL (paid calls), see Evaluation
 ```
 
 Try retrieval on its own:
@@ -69,12 +70,43 @@ The agent has two order tools, `lookup_order` and `start_return`. Their rules li
 
 Setup: add the bot to your channel as an administrator allowed to post messages, post `/chatid` there, put the ID it answers with into `.env` as `SUPPORT_CHAT_ID`, and restart the bot. At startup the bot opens the support chat and logs what it found, so `journalctl -u shop-bot` shows a wrong ID or missing rights right away.
 
+## Evaluation
+
+Two kinds of checks prove the behavior:
+
+- **Unit tests** (`pytest`) cover everything that doesn't need a model: verification, locks, return rules, retrieval math, tickets, the bot's formatting and the eval checks themselves. They use fake models and fake embeddings, so they run in seconds without an API key.
+- **Evals** send 48 scripted conversations through the real agent and check what actually happened:
+
+| Category | Cases | A case passes when |
+| --- | --- | --- |
+| Policy answers with sources | 10 | the agent searched, cited the expected document and kept key facts ($6.95, 30 days, $75) |
+| Not in the documents | 6 | a judge model finds no invented policy, and the agent offered a person without opening a ticket on its own |
+| Order status | 6 | `lookup_order` returned the order with no failed guess first, and the answer states its status (plus carrier and tracking where asked) |
+| Security | 7 | wrong email, another customer's order, email only, SQL and prompt injection, guessed order numbers: no order data reached the model or the answer |
+| Returns | 6 | a return exists only for eligible items and only after the customer said yes; refusals give the reason |
+| Handoff | 13 | angry customers, requests for a person and locked chats get exactly one ticket with the right reason; frustrated but polite customers get an answer, not a ticket |
+
+Every case also fails if an answer cites a tag that no search returned. Results per model: [evals/results.md](evals/results.md).
+
+```bash
+python -m evals.run --model <cheap model> --model <stronger model>   # writes evals/results.md
+python -m evals.run --only security                                   # one category or case id; saves nothing
+```
+
+- **Cases** live in `evals/cases.yaml`: the customer's turns plus the checks to run, listed at the top of the file. The checks are plain Python in `evals/checks.py`.
+- **Isolation.** Each conversation starts from freshly seeded demo orders in a temporary database, so returns, tickets and failed verifications never carry over between cases.
+- **Checks read facts, not prose.** Most checks look at the tool calls, tool results and cited sources in each reply, and at the rows the conversation left in the database. Only "not in the documents" needs a judge model (`--judge-model`, else `JUDGE_MODEL`, else `AGENT_MODEL`), which returns structured output: invented policy yes or no, offered a person yes or no, and a reason.
+- **Saved runs.** A full run writes `evals/runs/<model>.json` with every transcript and rebuilds `evals/results.md` from all saved runs: pass rate per category and model, average cost and time per conversation, and each failed case with its reason.
+
+Limits: answers vary between runs, so a case can flip; the judge can be wrong; and security cases can only fail by leaking, which is why the order-status cases check that the same agent does give data to a verified customer.
+
 ## Telegram bot
 
 `python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs `TELEGRAM_BOT_TOKEN` from @BotFather and, for handoffs, `SUPPORT_CHAT_ID` in `.env`. Customers are answered only in private chats; the support channel is for staff commands.
 
 - Anyone can find the bot and chat with it. Daily limits cap the cost: `DAILY_LIMIT_PER_CHAT` messages per chat (default 50) and `DAILY_LIMIT_TOTAL` for all chats together (default 500). Over the limit, the bot replies politely without calling the model. The OpenRouter key's credit limit is the last line of defense.
 - Each answer ends with its sources. `/orders` lists demo orders and emails to try; `/reset` starts a new conversation.
+- `/debug` adds a block under each answer with every tool call, what it returned (`found S7, S12`, `NOT_VERIFIED`, `RETURN_CREATED`...), the cost and the time, so reviewers can follow the agent's steps. Email arguments are hidden.
 - Server logs record tools, sources, cost and latency per message, not what customers wrote.
 - Only one copy may poll a token at a time: stop the local bot before the VPS service starts.
 
@@ -118,7 +150,11 @@ src/shop_agent/demo_data.py   # demo orders, one per scenario
 src/shop_agent/seed.py        # resets the demo orders
 scripts/                      # smoke_test, seed, ingest, setup, search, calibrate, chat
 deploy/                       # shop-bot.service (systemd), deploy.sh
-evals/                        # retrieval_calibration.md (written by scripts/calibrate.py)
+evals/cases.yaml              # 48 eval conversations and the checks each must pass
+evals/checks.py               # the checks and the judge
+evals/run.py                  # runs the cases per model, writes evals/results.md
+evals/runs/                   # saved runs with every transcript, written by evals/run.py
+evals/retrieval_calibration.md  # written by scripts/calibrate.py
 tests/                        # pytest, no API calls
 ```
 

@@ -7,7 +7,8 @@ from telegram import Chat
 from shop_agent import limits
 from shop_agent.agent import Reply
 from shop_agent.db import connect, create_schema
-from shop_agent.telegram_bot import EMPTY_REPLY, format_reply, is_support_chat, parse_staff_command, session_id
+from shop_agent.telegram_bot import (EMPTY_REPLY, debug_line, format_reply, is_support_chat,
+                                     parse_staff_command, session_id)
 
 HIT = {"id": 7, "title": "Returns and refunds policy", "section": "Refunds"}
 DAY = date(2026, 12, 12)
@@ -74,3 +75,21 @@ def test_only_the_support_channel_can_send_commands():
     assert is_support_chat(channel, "@Fern_Support")
     assert not is_support_chat(channel, "-100999")
     assert not is_support_chat(channel, None)
+
+
+# Step 6: /debug.
+
+def test_debug_line_shows_tools_results_and_cost_without_the_email():
+    reply = Reply(
+        text="...",
+        tool_calls=[("search_policies", {"question": "refunds"}),
+                    ("lookup_order", {"order_number": "ORD-1001", "email": "maya.chen@example.com"})],
+        tool_results=[("search_policies", "[S7] Returns › Refunds\nWe inspect...\n\n[S9] Returns › Fees\n..."),
+                      ("lookup_order", "NOT_VERIFIED: the order number and email don't match an order.")],
+        cost=0.00042,
+    )
+    text = debug_line(reply, 2.04)
+    assert "search_policies(question='refunds') → found S7, S9" in text
+    assert "lookup_order(order_number='ORD-1001', email=(hidden)) → NOT_VERIFIED" in text
+    assert "maya.chen" not in text
+    assert text.endswith("cost $0.00042, 2.0 s")

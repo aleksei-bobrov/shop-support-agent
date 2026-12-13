@@ -1,6 +1,6 @@
 """Step 1 checks: the demo data is consistent with itself and with the documents.
 
-No LLM and no network, so these run in CI on every push.
+No LLM and no network, so these run in seconds without an API key.
 """
 
 import re

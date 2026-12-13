@@ -41,7 +41,7 @@ WELCOME = (
     "\"How long do refunds take?\" or \"Can I return socks?\" "
     "I can also check an order or start a return: send /orders for demo orders to try. "
     "If you'd rather talk to a person, just say so.\n\n"
-    "Send /reset to start a new conversation."
+    "Send /reset to start a new conversation, or /debug to see which tools I use for each answer."
 )
 ERROR_REPLY = ("Sorry, something went wrong on my side. I've passed your message to our team "
                "(ticket {ticket}); a person will continue here.")
@@ -67,6 +67,30 @@ def format_reply(reply: Reply) -> str:
         lines = "\n".join(f"• [S{s['id']}] {s['title']} › {s['section']}" for s in reply.sources)
         text += f"\n\nSources:\n{lines}"
     return text[:TELEGRAM_LIMIT]
+
+
+def _outcome(tool: str, result: str) -> str:
+    """A tool result in a few words: its code (NOT_VERIFIED, RETURN_CREATED...) or what it found."""
+    code = re.match(r"([A-Z_]+):", result)
+    if code:
+        return code.group(1)
+    if tool == "search_policies":
+        return "found " + ", ".join(f"S{n}" for n in re.findall(r"^\[S(\d+)\]", result, re.M))
+    if tool == "lookup_order":
+        return "order found"
+    return result[:60]
+
+
+def debug_line(reply: Reply, seconds: float) -> str:
+    """What /debug adds under an answer: each tool call with its result, then cost and time.
+    The email argument is hidden, so a screenshot of the chat doesn't show it."""
+    lines = []
+    for i, (tool, args) in enumerate(reply.tool_calls):
+        shown = ", ".join(f"{key}={'(hidden)' if key == 'email' else repr(value)}" for key, value in args.items())
+        result = reply.tool_results[i][1] if i < len(reply.tool_results) else ""
+        lines.append(f"{tool}({shown}) → {_outcome(tool, result)}")
+    lines.append(f"cost ${reply.cost:.5f}, {seconds:.1f} s")
+    return "Debug:\n" + "\n".join(lines)
 
 
 def session_id(chat_id: int, chat_data: dict) -> str:
@@ -138,6 +162,15 @@ async def show_orders(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.message.reply_text(demo_orders_text())
 
 
+async def toggle_debug(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.chat_data["debug"] = not context.chat_data.get("debug", False)
+    if context.chat_data["debug"]:
+        await update.message.reply_text("Debug on: each answer now ends with the tools I called, "
+                                        "what they returned, the cost and the time. /debug again turns it off.")
+    else:
+        await update.message.reply_text("Debug off.")
+
+
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
     text = update.message.text
@@ -171,13 +204,17 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await update.message.reply_text(ERROR_REPLY.format(ticket=ticket_id))
         return
 
+    seconds = time.monotonic() - started
     # Log what happened, not what was said: no message text in the server logs.
     log.info(
         "chat %s: tools=%s sources=%s ticket=%s cost=$%.5f time=%.1fs",
         chat_id, [name for name, _ in reply.tool_calls], [s["id"] for s in reply.sources],
-        reply.ticket_id, reply.cost, time.monotonic() - started,
+        reply.ticket_id, reply.cost, seconds,
     )
-    await update.message.reply_text(format_reply(reply))
+    answer = format_reply(reply)
+    if context.chat_data.get("debug"):
+        answer = f"{answer}\n\n{debug_line(reply, seconds)}"[:TELEGRAM_LIMIT]
+    await update.message.reply_text(answer)
     if reply.ticket_id:
         await post_ticket(context, reply.ticket_id)
 
@@ -286,6 +323,7 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start, filters=private))
     app.add_handler(CommandHandler("reset", reset, filters=private))
     app.add_handler(CommandHandler("orders", show_orders, filters=private))
+    app.add_handler(CommandHandler("debug", toggle_debug, filters=private))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, on_message))
     # Staff: posts in a channel, or messages in a group. on_staff_message checks which chat.
     staff_chats = filters.UpdateType.CHANNEL_POST | (filters.ChatType.GROUPS & filters.UpdateType.MESSAGE)

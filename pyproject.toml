@@ -14,6 +14,7 @@ dependencies = [
     "numpy>=1.26",
     "python-dotenv>=1.0",
     "python-telegram-bot>=22.0",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -21,10 +22,11 @@ dev = ["pytest>=8"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # so tests can import the evals/ folder
 
 # A build system makes `src/shop_agent` an installable package, so
-# `uv sync` installs it in editable mode and `import shop_agent` works
-# from scripts/, tests/ and the Streamlit app without path hacks.
+# `pip install -e .` installs it in editable mode and `import shop_agent`
+# works from scripts/, evals/ and tests/ without path hacks.
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
