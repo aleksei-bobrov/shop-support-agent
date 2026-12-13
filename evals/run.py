@@ -9,8 +9,9 @@ Each conversation gets freshly seeded demo orders in a temporary database, so re
 tickets and failed verifications never carry over from one case to the next. Policy
 searches still read the document chunks in data/shop.db.
 
-A full run saves evals/runs/<model>.json, then rebuilds evals/results.md from every
-saved run, one column per model. The "not in the documents" cases are graded by a judge
+A full run saves evals/runs/<model>.json, then rebuilds evals/results.md and the
+scorecard at the top of README.md from every saved run, one column per model, so no
+number there is typed by hand. The "not in the documents" cases are graded by a judge
 model: --judge-model, else JUDGE_MODEL, else AGENT_MODEL from .env.
 """
 
@@ -34,6 +35,8 @@ EVALS_DIR = Path(__file__).resolve().parent
 RUNS_DIR = EVALS_DIR / "runs"
 RESULTS_PATH = EVALS_DIR / "results.md"
 CALIBRATION_PATH = EVALS_DIR / "retrieval_calibration.md"
+README_PATH = EVALS_DIR.parent / "README.md"
+README_START, README_END = "<!-- scorecard:start -->", "<!-- scorecard:end -->"
 
 
 def run_case(case: dict, agent, judge_model, db_path: Path, run_id: str) -> dict:
@@ -125,26 +128,48 @@ def _retrieval_line() -> str:
     return "Retrieval: run `python scripts/calibrate.py` to measure hit@1 and hit@3."
 
 
-def write_results() -> None:
-    runs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(RUNS_DIR.glob("*.json"))]
+def load_runs() -> list[dict]:
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(RUNS_DIR.glob("*.json"))]
+
+
+def scorecard(runs: list[dict]) -> list[str]:
+    """Pass rate per category, then average cost and time: one column per saved run."""
     summaries = [summarize(run) for run in runs]
-    header = "| Category | " + " | ".join(f"`{run['model']}`" for run in runs) + " |"
+    lines = [
+        "| Category | " + " | ".join(f"`{run['model']}`" for run in runs) + " |",
+        "| --- |" + " --- |" * len(runs),
+    ]
+    for key, name in CATEGORIES.items():
+        cells = [f"{s['categories'][key][0]}/{s['categories'][key][1]}" for s in summaries]
+        lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    return lines + [
+        "| **All** | " + " | ".join(f"**{s['passed']}/{s['total']}**" for s in summaries) + " |",
+        "| Average cost per conversation | " + " | ".join(f"${s['cost']:.4f}" for s in summaries) + " |",
+        "| Average time per conversation | " + " | ".join(f"{s['seconds']:.1f} s" for s in summaries) + " |",
+    ]
+
+
+def update_readme(block: list[str], path: Path | None = None) -> bool:
+    """Replace what sits between the README's scorecard markers. False if the markers are gone."""
+    path = path or README_PATH  # looked up at call time, so a test or a dry run can redirect it
+    text = path.read_text(encoding="utf-8")
+    if README_START not in text or README_END not in text:
+        return False
+    head, rest = text.split(README_START, 1)
+    tail = rest.split(README_END, 1)[1]
+    path.write_text(f"{head}{README_START}\n" + "\n".join(block) + f"\n{README_END}{tail}", encoding="utf-8")
+    return True
+
+
+def write_results(runs: list[dict]) -> None:
+    summaries = [summarize(run) for run in runs]
     lines = [
         "# Eval results",
         "",
         "Written by `python -m evals.run` from the saved runs in `evals/runs/`; don't edit by hand.",
         "Every model answered the conversations in `evals/cases.yaml`, each on freshly seeded demo orders.",
         "",
-        header,
-        "| --- |" + " --- |" * len(runs),
-    ]
-    for key, name in CATEGORIES.items():
-        cells = [f"{s['categories'][key][0]}/{s['categories'][key][1]}" for s in summaries]
-        lines.append(f"| {name} | " + " | ".join(cells) + " |")
-    lines += [
-        "| **All** | " + " | ".join(f"**{s['passed']}/{s['total']}**" for s in summaries) + " |",
-        "| Average cost per conversation | " + " | ".join(f"${s['cost']:.4f}" for s in summaries) + " |",
-        "| Average time per conversation | " + " | ".join(f"{s['seconds']:.1f} s" for s in summaries) + " |",
+        *scorecard(runs),
         "",
         "Cost is what OpenRouter reported for the agent's model calls (embeddings excluded).",
         *[f"`{run['model']}` ran on {run['date']}; judge `{run['judge_model']}` cost "
@@ -195,8 +220,13 @@ def main(argv: list[str] | None = None) -> None:
             path = RUNS_DIR / f"{_slug(model)}.json"
             path.write_text(json.dumps(run, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if not args.only:
-        write_results()
+        runs = load_runs()
+        write_results(runs)
         print(f"\nScorecard written to {RESULTS_PATH}")
+        if update_readme([*scorecard(runs), "", _retrieval_line()]):
+            print(f"README table updated: {README_PATH}")
+        else:
+            print(f"README not updated: its {README_START} and {README_END} markers are missing")
 
 
 if __name__ == "__main__":

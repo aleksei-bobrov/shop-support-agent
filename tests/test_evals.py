@@ -163,3 +163,31 @@ def test_judge_sees_the_conversation_and_the_retrieved_text(orders):
 def test_an_unreadable_verdict_counts_as_a_failure(orders):
     verdict = judge(conv(orders, {}, [reply("...")]), FakeJudgeModel(parsed=None))
     assert verdict["invented_policy"] is True and "unreadable" in verdict["reason"]
+
+
+# Step 8: the scorecard goes into the README, between markers, written by the runner.
+
+def _saved_run(model: str, passed: list[bool]) -> dict:
+    cases = [{"id": f"c{i}", "category": "policy", "passed": ok, "failures": [], "cost": 0.002,
+              "judge_cost": 0.0, "seconds": 3.0, "transcript": []} for i, ok in enumerate(passed)]
+    return {"model": model, "judge_model": "judge", "date": "2026-12-12", "cases": cases}
+
+
+def test_scorecard_has_a_column_per_model():
+    from evals.run import scorecard
+    lines = scorecard([_saved_run("cheap/model", [True, False]), _saved_run("big/model", [True, True])])
+    assert lines[0] == "| Category | `cheap/model` | `big/model` |"
+    assert "| Policy answers with sources | 1/2 | 2/2 |" in lines
+    assert "| Handoff | 0/0 | 0/0 |" in lines
+    assert lines[-1] == "| Average time per conversation | 3.0 s | 3.0 s |"
+
+
+def test_readme_block_is_replaced_and_the_rest_kept(tmp_path):
+    from evals.run import README_END, README_START, update_readme
+    readme = tmp_path / "README.md"
+    readme.write_text(f"# Title\n\n{README_START}\nold table\n{README_END}\n\n## Next\n", encoding="utf-8")
+    assert update_readme(["| new | table |"], path=readme)
+    assert readme.read_text(encoding="utf-8") == (
+        f"# Title\n\n{README_START}\n| new | table |\n{README_END}\n\n## Next\n")
+    readme.write_text("# No markers\n", encoding="utf-8")
+    assert not update_readme(["| new | table |"], path=readme)

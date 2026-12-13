@@ -7,7 +7,7 @@
 #     sudo bash /opt/shopbot/app/deploy/deploy.sh
 #
 # Note: rebuilding resets the demo orders, returns and tickets, which keeps the
-# demo dates fresh ("delivered 5 days ago"). Invitations are kept.
+# demo dates fresh ("delivered 5 days ago"). Daily message counts are kept.
 set -euo pipefail
 
 APP=/opt/shopbot/app
