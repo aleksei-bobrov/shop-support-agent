@@ -12,7 +12,7 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from shop_agent import db, rag
+from shop_agent import db, handoffs, rag
 from shop_agent.agent import ask, build_agent, summarize_turn
 from shop_agent.seed import seed
 
@@ -120,3 +120,31 @@ def test_three_wrong_emails_lock_the_chat(seeded_db):
     reply = ask("s2", "ORD-1001, maybe one of my emails", agent=build_agent(model), chat_id="chat-2")
     outcomes = [result.split(":")[0] for _, result in reply.tool_results]
     assert outcomes == ["NOT_VERIFIED", "NOT_VERIFIED", "NOT_VERIFIED", "LOCKED"]
+
+
+# Step 5: handoff to a person.
+
+def handoff_call(call_id: str = "h1", **args) -> AIMessage:
+    return AIMessage(content="", tool_calls=[{"name": "handoff_to_human", "args": args, "id": call_id}])
+
+
+def test_handoff_saves_a_ticket_with_the_transcript(seeded_db):
+    model = ScriptedModel(messages=iter([
+        handoff_call(reason="angry", issue="Customer is upset about a late parcel.", done_so_far="Nothing yet."),
+        AIMessage(content="I've passed this to our team (ticket number above)."),
+    ]))
+    reply = ask("s3", "THIRD TIME ASKING. WHERE IS MY PACKAGE??", agent=build_agent(model), chat_id="chat-3")
+    ticket = handoffs.get_ticket(reply.ticket_id)
+    assert ticket["chat_id"] == "chat-3" and ticket["reason"] == "angry" and ticket["status"] == "open"
+    assert json.loads(ticket["transcript"])[0] == ["customer", "THIRD TIME ASKING. WHERE IS MY PACKAGE??"]
+
+
+def test_handoff_marks_an_order_verified_only_after_a_lookup(seeded_db):
+    model = ScriptedModel(messages=iter([
+        lookup_call("maya.chen@example.com", "c1"),
+        handoff_call("h1", reason="asked_for_human", issue="Wants to talk to a person.",
+                     done_so_far="Looked up ORD-1001.", order_number="ORD-1001"),
+        AIMessage(content="A team member will continue here."),
+    ]))
+    reply = ask("s4", "ORD-1001, maya.chen@example.com. I want a person.", agent=build_agent(model), chat_id="chat-4")
+    assert handoffs.get_ticket(reply.ticket_id)["order_verified"] == 1

@@ -59,9 +59,19 @@ The agent has two order tools, `lookup_order` and `start_return`. Their rules li
 - **Return rules in code.** `start_return` re-verifies the order and checks, in order: delivered, within 30 days, item in the order, not final sale, no earlier return. Only then does it save a return number (RMA). A test fails if `returns-policy.md` stops saying 30 days.
 - **Confirmation.** The prompt makes the agent restate the item and reason and wait for a yes before calling `start_return`.
 
+## Handoff to a person
+
+- **When.** The agent calls `handoff_to_human` when the customer is angry or asks for a person, when an order tool returns `LOCKED`, or when the policies don't cover a question and the customer agrees to talk to someone. If the agent itself fails, the bot opens an `error` ticket, so nobody is left without an answer.
+- **Summary without an extra LLM call.** The model writes the summary as typed tool arguments: reason, issue, what was done, order number. The tool adds the transcript and marks the order "verified" only if `lookup_order` confirmed it in that conversation.
+- **Support channel.** The bot posts each ticket to a private Telegram channel where it is an administrator (`SUPPORT_CHAT_ID`). While the ticket is open, the customer's messages go to the channel instead of the agent.
+- **Staff replies.** In the channel, `/reply T-3F9A <text>` sends a message to the customer and `/resolve T-3F9A` closes the ticket and hands the chat back to the agent. Commands from any other chat are ignored.
+- **Starting over.** A customer's `/reset` also closes their open ticket and tells the channel, so a tester is never left waiting for staff.
+
+Setup: add the bot to your channel as an administrator allowed to post messages, post `/chatid` there, put the ID it answers with into `.env` as `SUPPORT_CHAT_ID`, and restart the bot.
+
 ## Telegram bot
 
-`python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs `TELEGRAM_BOT_TOKEN` from @BotFather in `.env`.
+`python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs `TELEGRAM_BOT_TOKEN` from @BotFather and, for handoffs, `SUPPORT_CHAT_ID` in `.env`. Customers are answered only in private chats; the support channel is for staff commands.
 
 - Anyone can find the bot and chat with it. Daily limits cap the cost: `DAILY_LIMIT_PER_CHAT` messages per chat (default 50) and `DAILY_LIMIT_TOTAL` for all chats together (default 500). Over the limit, the bot replies politely without calling the model. The OpenRouter key's credit limit is the last line of defense.
 - Each answer ends with its sources. `/orders` lists demo orders and emails to try; `/reset` starts a new conversation.
@@ -97,8 +107,9 @@ data/README.md                # demo orders to try, written by scripts/seed.py
 src/shop_agent/llm.py         # the only module that talks to OpenRouter
 src/shop_agent/db.py          # SQLite schema, connection, cosine() for SQL
 src/shop_agent/rag.py         # split, embed and store sections; search with a cut-off
-src/shop_agent/tools.py       # tools the agent can call: search_policies, lookup_order, start_return
+src/shop_agent/tools.py       # search_policies, lookup_order, start_return, handoff_to_human
 src/shop_agent/orders.py      # verification, lock and return rules, enforced in code
+src/shop_agent/handoffs.py    # handoff tickets: create, find, resolve, format for the channel
 src/shop_agent/prompts.py     # the system prompt
 src/shop_agent/agent.py       # create_agent wiring and ask()
 src/shop_agent/limits.py      # daily message limits for the bot

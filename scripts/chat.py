@@ -39,6 +39,8 @@ def main() -> None:
         print(f"\nbot> {reply.text}")
         for s in reply.sources:
             print(f"     [S{s['id']}] {s['title']} › {s['section']}")
+        if reply.ticket_id:
+            print(f"     (handed off as {reply.ticket_id}; in Telegram it goes to the support channel)")
         if debug:
             for name, args in reply.tool_calls:
                 print(f"     tool: {name}({args})")

@@ -10,11 +10,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from shop_agent.llm import chat_model
 from shop_agent.prompts import SYSTEM_PROMPT
-from shop_agent.tools import Session, lookup_order, search_policies, start_return
+from shop_agent.tools import Session, handoff_to_human, lookup_order, search_policies, start_return
 
-TOOLS = [search_policies, lookup_order, start_return]
+TOOLS = [search_policies, lookup_order, start_return, handoff_to_human]
 MAX_STEPS = 12  # model and tool steps per turn; stops a runaway loop
 _TAG = re.compile(r"\[S(\d+)\]")
+_TICKET = re.compile(r"^HANDOFF_CREATED: (T-[0-9A-F]{4})")
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Reply:
     cost: float = 0.0  # OpenRouter cost of this turn's model calls, in USD
     unverified_tags: list[int] = field(default_factory=list)  # cited tags no search returned
     tool_results: list[tuple[str, str]] = field(default_factory=list)  # (tool name, what it returned)
+    ticket_id: str | None = None  # set when this turn handed the chat to a person
 
 
 def build_agent(model=None):
@@ -87,13 +89,17 @@ def summarize_turn(messages: list[BaseMessage]) -> Reply:
                 retrieved[hit["id"]] = hit
 
     cited = list(dict.fromkeys(int(n) for n in _TAG.findall(text)))  # unique, in order
+    tool_results = [(m.name, _plain_text(m.content)) for m in turn if isinstance(m, ToolMessage)]
+    tickets = [match.group(1) for name, result in tool_results
+               if name == "handoff_to_human" and (match := _TICKET.match(result))]
     return Reply(
         text=text,
         sources=[retrieved[i] for i in cited if i in retrieved],
         tool_calls=[(c["name"], c["args"]) for m in turn if isinstance(m, AIMessage) for c in m.tool_calls],
         cost=sum(float(m.response_metadata.get("cost") or 0) for m in turn if isinstance(m, AIMessage)),
         unverified_tags=[i for i in cited if i not in retrieved],
-        tool_results=[(m.name, _plain_text(m.content)) for m in turn if isinstance(m, ToolMessage)],
+        tool_results=tool_results,
+        ticket_id=tickets[-1] if tickets else None,
     )
 
 

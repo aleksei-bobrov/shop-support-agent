@@ -2,10 +2,12 @@
 
 from datetime import date
 
+from telegram import Chat
+
 from shop_agent import limits
 from shop_agent.agent import Reply
 from shop_agent.db import connect, create_schema
-from shop_agent.telegram_bot import EMPTY_REPLY, format_reply, session_id
+from shop_agent.telegram_bot import EMPTY_REPLY, format_reply, is_support_chat, parse_staff_command, session_id
 
 HIT = {"id": 7, "title": "Returns and refunds policy", "section": "Refunds"}
 DAY = date(2026, 12, 12)
@@ -54,3 +56,21 @@ def test_all_chats_share_a_daily_total(tmp_path):
     assert count(1) is None
     assert count(2) is None
     assert count(3) == "total"
+
+
+# Step 5: commands staff post in the support channel.
+
+def test_staff_commands_are_parsed():
+    assert parse_staff_command("/reply t-3f9a Hi, your parcel is on its way") == (
+        "reply", "T-3F9A", "Hi, your parcel is on its way")
+    assert parse_staff_command("/resolve@FernhollowBot T-3F9A") == ("resolve", "T-3F9A", "")
+    assert parse_staff_command("/reply T-3F9A\nline one\nline two") == ("reply", "T-3F9A", "line one\nline two")
+    assert parse_staff_command("just a note") is None
+
+
+def test_only_the_support_channel_can_send_commands():
+    channel = Chat(id=-1001234567890, type=Chat.CHANNEL, username="fern_support")
+    assert is_support_chat(channel, "-1001234567890")
+    assert is_support_chat(channel, "@Fern_Support")
+    assert not is_support_chat(channel, "-100999")
+    assert not is_support_chat(channel, None)

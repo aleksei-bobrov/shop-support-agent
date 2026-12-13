@@ -4,10 +4,11 @@ the system prompt is never the only safeguard."""
 import json
 from dataclasses import dataclass
 from datetime import date
+from typing import Literal
 
 from langchain.tools import ToolRuntime, tool
 
-from shop_agent import orders, rag
+from shop_agent import handoffs, orders, rag
 
 NO_RESULTS = "NO_RELEVANT_DOCUMENTS: the shop's documents do not cover this question."
 NOT_VERIFIED = (
@@ -91,4 +92,60 @@ def start_return(order_number: str, email: str, sku: str, reason: str,
     return (
         f"RETURN_CREATED: {detail}. Give the customer this return number and explain the next "
         "steps from the returns policy."
+    )
+
+
+HandoffReason = Literal["angry", "asked_for_human", "not_in_docs", "verification_locked"]
+
+
+def _transcript(messages) -> list[tuple[str, str]]:
+    """Customer messages and the assistant's answers; tool traffic is left out."""
+    lines = []
+    for m in messages:
+        text = m.content if isinstance(m.content, str) else "".join(
+            p if isinstance(p, str) else p.get("text", "") for p in m.content)
+        if m.type == "human":
+            lines.append(("customer", text.strip()))
+        elif m.type == "ai" and not m.tool_calls and text.strip():
+            lines.append(("assistant", text.strip()))
+    return lines
+
+
+def _was_verified(messages, order_number: str) -> bool:
+    """True if lookup_order returned this order in this conversation."""
+    number = order_number.strip().upper()
+    return any(
+        m.type == "tool" and m.name == "lookup_order" and f'"order_number": "{number}"' in str(m.content)
+        for m in messages
+    )
+
+
+@tool
+def handoff_to_human(reason: HandoffReason, issue: str, done_so_far: str,
+                     runtime: ToolRuntime[Session], order_number: str | None = None) -> str:
+    """Pass the chat to a human team member, with a summary they can act on.
+
+    Call it when the customer is angry or upset, asks for a person, when an order
+    tool returns LOCKED, or when the policies don't answer the question and the
+    customer agrees to talk to a person.
+
+    issue: one sentence on what the customer needs.
+    done_so_far: what you already checked or told the customer.
+    order_number: only if the customer gave one.
+    """
+    messages = runtime.state["messages"]
+    ticket = handoffs.create_ticket(
+        chat_id=runtime.context.chat_id,
+        session_id=runtime.context.session_id,
+        reason=reason,
+        issue=issue,
+        done_so_far=done_so_far,
+        order_number=order_number,
+        order_verified=bool(order_number) and _was_verified(messages, order_number),
+        transcript=_transcript(messages),
+    )
+    return (
+        f"HANDOFF_CREATED: {ticket}. Give the customer this ticket number and say a team member "
+        "will continue in this chat. Don't promise when; if they ask, answer from the "
+        "'Contacting our team' policy section."
     )

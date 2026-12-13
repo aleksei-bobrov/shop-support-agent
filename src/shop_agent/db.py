@@ -50,16 +50,18 @@ CREATE TABLE IF NOT EXISTS returns (
 );
 
 CREATE TABLE IF NOT EXISTS handoffs (
-    ticket_id    TEXT PRIMARY KEY,                -- 'T-0001'
-    session_id   TEXT NOT NULL,                   -- Telegram chat ID
-    reason       TEXT NOT NULL,
-    category     TEXT,                            -- Step 7 classifier label
-    order_number TEXT,
-    issue        TEXT NOT NULL,
-    done_so_far  TEXT,
-    transcript   TEXT NOT NULL,                   -- JSON list of [role, text]
-    status       TEXT NOT NULL DEFAULT 'open',
-    created_at   TEXT NOT NULL
+    ticket_id      TEXT PRIMARY KEY,              -- 'T-3F9A'
+    chat_id        TEXT NOT NULL,                 -- customer's chat, where staff replies go
+    session_id     TEXT NOT NULL,                 -- the conversation that was handed off
+    reason         TEXT NOT NULL,                 -- angry | asked_for_human | not_in_docs | ...
+    category       TEXT,                          -- Step 7 classifier label
+    order_number   TEXT,
+    order_verified INTEGER NOT NULL DEFAULT 0,    -- 1 if lookup_order confirmed it in this chat
+    issue          TEXT NOT NULL,
+    done_so_far    TEXT,
+    transcript     TEXT NOT NULL,                 -- JSON list of [speaker, text]
+    status         TEXT NOT NULL DEFAULT 'open',  -- open | resolved
+    created_at     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS verification_failures (
