@@ -67,9 +67,11 @@ CREATE TABLE IF NOT EXISTS verification_failures (
     failed_at  TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS allowed_chats (
-    chat_id    TEXT PRIMARY KEY,                  -- Telegram chat that opened the invitation link
-    allowed_at TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS daily_usage (
+    day     TEXT NOT NULL,                        -- '2026-12-12'
+    chat_id TEXT NOT NULL,                        -- Telegram chat ID
+    count   INTEGER NOT NULL,                     -- messages answered that day
+    PRIMARY KEY (day, chat_id)
 );
 
 CREATE TABLE IF NOT EXISTS doc_chunks (

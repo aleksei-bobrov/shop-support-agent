@@ -1,11 +1,14 @@
 """Step 3 checks for the Telegram front end's own logic. No connection to Telegram."""
 
-from shop_agent import access
+from datetime import date
+
+from shop_agent import limits
 from shop_agent.agent import Reply
 from shop_agent.db import connect, create_schema
 from shop_agent.telegram_bot import EMPTY_REPLY, format_reply, session_id
 
 HIT = {"id": 7, "title": "Returns and refunds policy", "section": "Refunds"}
+DAY = date(2026, 12, 12)
 
 
 def test_reply_lists_its_sources_after_the_answer():
@@ -28,22 +31,26 @@ def test_session_is_stable_until_reset():
     assert session_id(42, chat_data) == "tg-42-fresh"
 
 
-def test_access_code_rules():
-    assert access.valid_code("Abc_123-xyz")
-    assert not access.valid_code("short")
-    assert not access.valid_code("has spaces in it")
-    assert access.code_matches("Abc_123-xyz", "Abc_123-xyz")
-    assert not access.code_matches("Wrong_123-xyz", "Abc_123-xyz")
-
-
-def test_invited_chats_are_remembered(tmp_path):
+def _empty_db(tmp_path):
     path = tmp_path / "shop.db"
     conn = connect(path)
     create_schema(conn)
     conn.close()
+    return path
 
-    assert not access.is_allowed(42, path=path)
-    access.allow(42, path=path)
-    access.allow(42, path=path)  # a second /start is harmless
-    assert access.is_allowed(42, path=path)
-    assert not access.is_allowed(43, path=path)
+
+def test_each_chat_has_a_daily_limit(tmp_path):
+    path = _empty_db(tmp_path)
+    count = lambda chat, day=DAY: limits.check_and_count(chat, path=path, today=day, per_chat=3, total=100)
+    assert [count(42) for _ in range(3)] == [None, None, None]
+    assert count(42) == "chat"                    # fourth message today is refused
+    assert count(43) is None                      # other chats are unaffected
+    assert count(42, date(2026, 12, 13)) is None  # a new day starts from zero
+
+
+def test_all_chats_share_a_daily_total(tmp_path):
+    path = _empty_db(tmp_path)
+    count = lambda chat: limits.check_and_count(chat, path=path, today=DAY, per_chat=10, total=2)
+    assert count(1) is None
+    assert count(2) is None
+    assert count(3) == "total"

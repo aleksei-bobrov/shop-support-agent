@@ -21,13 +21,12 @@ from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from shop_agent import access
+from shop_agent import limits
 from shop_agent.agent import Reply, ask
 from shop_agent.db import connect, create_schema
 
 log = logging.getLogger("shop_bot")
 
-PRIVATE_NOTE = "This is a private demo. Please open it with the invitation link you were given."
 WELCOME = (
     "Hi! I'm the support assistant of Fernhollow Outdoor, a demo shop.\n\n"
     "Ask me about shipping, returns or our products, for example "
@@ -36,6 +35,10 @@ WELCOME = (
 )
 ERROR_REPLY = "Sorry, something went wrong on my side. Please try again in a moment."
 EMPTY_REPLY = "Sorry, I couldn't put an answer together. Could you rephrase your question?"
+LIMIT_REPLIES = {
+    "chat": "You've reached today's message limit for this demo. Please come back tomorrow.",
+    "total": "The demo has reached its message limit for today. Please try again tomorrow.",
+}
 TELEGRAM_LIMIT = 4000  # Telegram allows 4,096 characters per message
 
 
@@ -55,28 +58,20 @@ def session_id(chat_id: int, chat_data: dict) -> str:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    chat_id = update.effective_chat.id
-    code = context.args[0] if context.args else ""
-    if access.is_allowed(chat_id) or access.code_matches(code, context.bot_data["access_code"]):
-        access.allow(chat_id)
-        await update.message.reply_text(WELCOME)
-    else:
-        log.info("refused /start from chat %s", chat_id)
-        await update.message.reply_text(PRIVATE_NOTE)
+    await update.message.reply_text(WELCOME)
 
 
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not access.is_allowed(update.effective_chat.id):
-        await update.message.reply_text(PRIVATE_NOTE)
-        return
     context.chat_data["thread"] = uuid.uuid4().hex[:8]
     await update.message.reply_text("New conversation started.")
 
 
 async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat_id = update.effective_chat.id
-    if not access.is_allowed(chat_id):
-        await update.message.reply_text(PRIVATE_NOTE)
+    blocked = limits.check_and_count(chat_id)
+    if blocked:
+        log.info("chat %s: over the %s daily limit", chat_id, blocked)
+        await update.message.reply_text(LIMIT_REPLIES[blocked])
         return
 
     await context.bot.send_chat_action(chat_id, ChatAction.TYPING)
@@ -99,9 +94,7 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def _announce(app: Application) -> None:
-    name = app.bot.username
-    log.info("Bot @%s is running. Invitation link: https://t.me/%s?start=%s",
-             name, name, app.bot_data["access_code"])
+    log.info("Bot @%s is running: https://t.me/%s", app.bot.username, app.bot.username)
 
 
 def main() -> None:
@@ -109,18 +102,14 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # hide one log line per poll
 
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()  # .env is loaded by shop_agent.llm
-    code = os.environ.get("ACCESS_CODE", "").strip()
     if not token:
         raise SystemExit("TELEGRAM_BOT_TOKEN is not set in .env")
-    if not access.valid_code(code):
-        raise SystemExit("ACCESS_CODE in .env must be 8 to 64 letters, digits, _ or -")
 
     conn = connect()
-    create_schema(conn)  # make sure allowed_chats exists
+    create_schema(conn)  # make sure daily_usage exists
     conn.close()
 
     app = Application.builder().token(token).post_init(_announce).build()
-    app.bot_data["access_code"] = code
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("reset", reset))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_message))

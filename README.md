@@ -50,9 +50,9 @@ Calibration on 22 questions ([table](evals/retrieval_calibration.md)): the expec
 
 ## Telegram bot
 
-`python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs two more lines in `.env`: `TELEGRAM_BOT_TOKEN` from @BotFather and an `ACCESS_CODE`.
+`python -m shop_agent.telegram_bot` starts the bot with long polling, so the server needs no domain, certificate or open port. It needs `TELEGRAM_BOT_TOKEN` from @BotFather in `.env`.
 
-- Only chats that opened the invitation link `t.me/<bot>?start=<ACCESS_CODE>` are served; other messages never reach the model, so they cost nothing. The bot prints the link when it starts.
+- Anyone can find the bot and chat with it. Daily limits cap the cost: `DAILY_LIMIT_PER_CHAT` messages per chat (default 50) and `DAILY_LIMIT_TOTAL` for all chats together (default 500). Over the limit, the bot replies politely without calling the model. The OpenRouter key's credit limit is the last line of defense.
 - Each answer ends with its sources. `/reset` starts a new conversation.
 - Server logs record tools, sources, cost and latency per message, not what customers wrote.
 - Only one copy may poll a token at a time: stop the local bot before the VPS service starts.
@@ -73,7 +73,7 @@ exit
 
 # every deploy, including the first
 sudo bash /opt/shopbot/app/deploy/deploy.sh
-sudo journalctl -u shop-bot -f           # logs, including the invitation link
+sudo journalctl -u shop-bot -f           # logs, including the bot's t.me link
 ```
 
 `deploy/deploy.sh` pulls the code, installs dependencies, rebuilds the demo data, installs `deploy/shop-bot.service` and restarts the bot. The service restarts the bot after a crash or reboot and runs it with systemd hardening: no privilege gain, no access to `/home`, system files read-only.
@@ -89,7 +89,7 @@ src/shop_agent/rag.py         # split, embed and store sections; search with a c
 src/shop_agent/tools.py       # tools the agent can call: search_policies so far
 src/shop_agent/prompts.py     # the system prompt
 src/shop_agent/agent.py       # create_agent wiring and ask()
-src/shop_agent/access.py      # invitation-code allowlist for the bot
+src/shop_agent/limits.py      # daily message limits for the bot
 src/shop_agent/telegram_bot.py  # Telegram front end
 src/shop_agent/demo_data.py   # demo orders, one per scenario
 src/shop_agent/seed.py        # resets the demo orders
