@@ -1,9 +1,9 @@
 """Telegram front end.
 
-Customers talk to the bot in private chats. Handoff tickets go to a support
-channel (SUPPORT_CHAT_ID) where the bot is an administrator. Staff answer there
-with /reply <ticket> <text> and close with /resolve <ticket>. While a ticket is
-open, the customer's messages go to the channel instead of the agent.
+Customers talk to the bot in private chats. Handoff tickets go to the support
+chat (SUPPORT_CHAT_ID): a channel where the bot is an administrator, or a group.
+Staff answer there with /reply <ticket> <text> and close with /resolve <ticket>.
+While a ticket is open, the customer's messages go there instead of the agent.
 
 Long polling: the bot keeps asking Telegram for new messages, so the server
 needs no domain, certificate or open port.
@@ -54,6 +54,8 @@ RELAYED = "Passed to our team (ticket {ticket}). They'll answer you here."
 STAFF_PREFIX = "Fernhollow team: "
 RESOLVED_NOTE = "Our team has closed ticket {ticket}. I'm the assistant again: ask me anything."
 CHANNEL_HELP = "Commands: /reply <ticket> <text>, /resolve <ticket>, /chatid"
+NOT_SUPPORT_CHAT = ("I ignored that: {why}. Post /chatid here to get this chat's ID, put it in "
+                    ".env as SUPPORT_CHAT_ID and restart the bot.")
 TELEGRAM_LIMIT = 4000  # Telegram allows 4,096 characters per message
 _COMMAND = re.compile(r"^/(\w+)(?:@\w+)?\s*(.*)$", re.S)
 
@@ -180,21 +182,29 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await post_ticket(context, reply.ticket_id)
 
 
-# Staff, in the support channel
+# Staff, in the support chat (a channel or a group)
 
-async def on_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    post = update.channel_post
+async def on_staff_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    post = update.effective_message
     parsed = parse_staff_command(post.text)
     if not parsed:
         return
     command, ticket_id, body = parsed
     chat = update.effective_chat
-    if command == "chatid":  # setup helper: works in any channel where the bot is an admin
-        await post.reply_text(f"This channel's ID is {chat.id}. Put SUPPORT_CHAT_ID={chat.id} "
+    log.info("staff command /%s %s in chat %s", command, ticket_id, chat.id)
+    if command == "chatid":  # setup helper: works in any chat the bot can read
+        await post.reply_text(f"This chat's ID is {chat.id}. Put SUPPORT_CHAT_ID={chat.id} "
                               "in .env and restart the bot.")
         return
-    if not is_support_chat(chat, context.bot_data.get("support_chat")):
-        return  # other channels can't send commands
+    support = context.bot_data.get("support_chat")
+    if not is_support_chat(chat, support):
+        # Other chats can't act on tickets, but say why instead of staying silent.
+        why = ("this chat isn't the one in SUPPORT_CHAT_ID" if support
+               else "SUPPORT_CHAT_ID isn't set on the server")
+        log.warning("ignored /%s from chat %s: %s", command, chat.id, why)
+        if command in ("reply", "resolve"):
+            await post.reply_text(NOT_SUPPORT_CHAT.format(why=why))
+        return
     if command == "reply":
         await staff_reply(post, context, ticket_id, body)
     elif command == "resolve":
@@ -217,6 +227,7 @@ async def staff_reply(post: Message, context: ContextTypes.DEFAULT_TYPE, ticket_
     try:
         await context.bot.send_message(int(ticket["chat_id"]), STAFF_PREFIX + body)
     except TelegramError as error:
+        log.warning("could not deliver a staff reply for %s: %s", ticket_id, error.message)
         await post.reply_text(f"Couldn't deliver to the customer: {error.message}")
         return
     await post.reply_text(f"Sent to the customer of {ticket_id}.")
@@ -237,6 +248,18 @@ async def staff_resolve(post: Message, context: ContextTypes.DEFAULT_TYPE, ticke
 
 async def _announce(app: Application) -> None:
     log.info("Bot @%s is running: https://t.me/%s", app.bot.username, app.bot.username)
+    support = app.bot_data.get("support_chat")
+    if not support:
+        return
+    try:  # catch a wrong ID or missing rights at startup, not at the first handoff
+        chat = await app.bot.get_chat(_chat_ref(support))
+        member = await app.bot.get_chat_member(chat.id, app.bot.id)
+    except TelegramError as error:
+        log.error("can't open the support chat %s: %s. Is the bot in it?", support, error.message)
+        return
+    log.info("Support chat: %s %r (%s); the bot is %s there", chat.type, chat.title, chat.id, member.status)
+    if chat.type == Chat.CHANNEL and not getattr(member, "can_post_messages", False):
+        log.error("the bot can't post in the support channel: make it an admin with 'Post messages'")
 
 
 def main() -> None:
@@ -264,7 +287,9 @@ def main() -> None:
     app.add_handler(CommandHandler("reset", reset, filters=private))
     app.add_handler(CommandHandler("orders", show_orders, filters=private))
     app.add_handler(MessageHandler(private & filters.TEXT & ~filters.COMMAND, on_message))
-    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & filters.TEXT, on_channel_post))
+    # Staff: posts in a channel, or messages in a group. on_staff_message checks which chat.
+    staff_chats = filters.UpdateType.CHANNEL_POST | (filters.ChatType.GROUPS & filters.UpdateType.MESSAGE)
+    app.add_handler(MessageHandler(staff_chats & filters.TEXT, on_staff_message))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 

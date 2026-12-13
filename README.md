@@ -63,11 +63,11 @@ The agent has two order tools, `lookup_order` and `start_return`. Their rules li
 
 - **When.** The agent calls `handoff_to_human` when the customer is angry or asks for a person, when an order tool returns `LOCKED`, or when the policies don't cover a question and the customer agrees to talk to someone. If the agent itself fails, the bot opens an `error` ticket, so nobody is left without an answer.
 - **Summary without an extra LLM call.** The model writes the summary as typed tool arguments: reason, issue, what was done, order number. The tool adds the transcript and marks the order "verified" only if `lookup_order` confirmed it in that conversation.
-- **Support channel.** The bot posts each ticket to a private Telegram channel where it is an administrator (`SUPPORT_CHAT_ID`). While the ticket is open, the customer's messages go to the channel instead of the agent.
-- **Staff replies.** In the channel, `/reply T-3F9A <text>` sends a message to the customer and `/resolve T-3F9A` closes the ticket and hands the chat back to the agent. Commands from any other chat are ignored.
+- **Support channel.** The bot posts each ticket to a private Telegram channel where it is an administrator (`SUPPORT_CHAT_ID`); a group works too. While the ticket is open, the customer's messages go to the channel instead of the agent.
+- **Staff replies.** In the channel, `/reply T-3F9A <text>` sends a message to the customer and `/resolve T-3F9A` closes the ticket and hands the chat back to the agent. Other chats can't act on tickets: the bot answers that it ignored the command and says why.
 - **Starting over.** A customer's `/reset` also closes their open ticket and tells the channel, so a tester is never left waiting for staff.
 
-Setup: add the bot to your channel as an administrator allowed to post messages, post `/chatid` there, put the ID it answers with into `.env` as `SUPPORT_CHAT_ID`, and restart the bot.
+Setup: add the bot to your channel as an administrator allowed to post messages, post `/chatid` there, put the ID it answers with into `.env` as `SUPPORT_CHAT_ID`, and restart the bot. At startup the bot opens the support chat and logs what it found, so `journalctl -u shop-bot` shows a wrong ID or missing rights right away.
 
 ## Telegram bot
 
