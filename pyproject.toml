@@ -19,6 +19,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+classifier = ["transformers[torch]>=5.0"]  # Step 7 only; the bot doesn't need it
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

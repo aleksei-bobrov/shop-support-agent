@@ -8,11 +8,19 @@ A customer-support agent for a fictional online shop, built with LangChain and s
 
 ## Results at a glance
 
-Each agent model answers the same 48 scripted conversations, checked against the database ([how](#evaluation)). `python -m evals.run` writes this table; no number in it is typed by hand. Failed cases and every transcript: [evals/results.md](evals/results.md).
+Scripts write both tables below; no number in them is typed by hand.
+
+**The agent.** Each agent model answers the same 48 scripted conversations, checked against the database ([how](#evaluation)). Failed cases and every transcript: [evals/results.md](evals/results.md).
 
 <!-- scorecard:start -->
 No eval run is saved yet. Run `python -m evals.run --model <id>` to fill this table.
 <!-- scorecard:end -->
+
+**Message classifier.** A fine-tuned small model and a big model sort the same customer messages into 7 types ([how](#message-classifier-step-7)).
+
+<!-- classifier:start -->
+No comparison is saved yet. Run the commands in [Message classifier](#message-classifier-step-7) to fill this table.
+<!-- classifier:end -->
 
 ## What it does
 
@@ -169,6 +177,37 @@ python -m evals.run --only security                                   # one cate
 - **Checks read facts, not prose.** Most checks look at the tool calls, tool results and cited sources in each reply, and at the rows the conversation left in the database. Only "not in the documents" needs a judge model (`--judge-model`, else `JUDGE_MODEL`, else `AGENT_MODEL`), which returns structured output: invented policy yes or no, offered a person yes or no, and a reason.
 - **Saved runs.** A full run writes `evals/runs/<model>.json` with every transcript, then rebuilds `evals/results.md` and the table at the top of this README from all saved runs.
 
+## Message classifier (Step 7)
+
+The question behind this step: does sorting customer messages need a big model on every call, or can a small model trained for the job do it almost for free? Both classify the same messages into 7 types, and the comparison reports accuracy, speed and cost per 1,000 messages.
+
+The bot doesn't use the classifier yet. That keeps the server free of PyTorch and a 270 MB model. The natural next step would be to run it before the agent and send complaints and requests for a person straight to the support channel in code, instead of relying on the model to notice.
+
+| Type | Meaning | Bitext intents mapped in |
+| --- | --- | --- |
+| `order_status` | where an order is, tracking, a late or missing parcel | `track_order` |
+| `cancel_change` | cancel or change an order; cancellation fees | `cancel_order`, `change_order`, `check_cancellation_fee` |
+| `returns_refunds` | returns, exchanges, the return policy, refunds | `get_refund`, `track_refund`, `check_refund_policy` |
+| `shipping_delivery` | shipping options, costs and times; shipping address | `delivery_options`, `delivery_period`, `change_shipping_address`, `set_up_shipping_address` |
+| `complaint` | unhappy or angry feedback, without asking for a person | `complaint` |
+| `human_request` | wants a person, a phone number or customer service | `contact_human_agent`, `contact_customer_service` |
+| `other` | account, password, payment, invoices, newsletter, products | the 13 remaining intents |
+
+- **Training data.** The [Bitext customer support dataset](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset) has 26,872 synthetic customer messages tagged with 27 intents, mapped to the 7 types above. Bitext writes entities as placeholders like `{{Order Number}}`, so `prepare_data.py` fills them with realistic values, such as `ORD-4821`. It samples 400 messages per type and splits each type 80/10/10: 2,240 to train, 280 to pick the best epoch, 280 to test.
+- **A fair test.** Bitext's own test split is synthetic text like the training data, so it flatters the fine-tuned model. `classifier/test_messages.csv` holds 100 hand-written messages in the shop's voice, with typos, capitals, slang and mixed intents, labeled by the same definitions as the big model's prompt. A `note` column explains the close calls.
+- **Small model.** `train.py` fine-tunes [DistilBERT](https://huggingface.co/distilbert/distilbert-base-uncased) (66M parameters) with the Hugging Face `Trainer`: 3 epochs, learning rate 2e-5, batches of 16, messages cut at 64 tokens, keeping the epoch with the best validation macro-F1. On an Apple Silicon Mac it trains on the GPU through MPS in minutes. The model goes to `models/classifier/`, which is git-ignored.
+- **Big model.** `llm_classifier.py` gives an OpenRouter model the 7 definitions and asks for one type with structured output: the answer must match a schema whose only allowed values are the 7 types. There's no training, but every message is a paid call.
+- **Metrics.** Accuracy, macro-F1 (F1 averaged over the types, so rare types count as much as common ones), median time per message (DistilBERT one message at a time on the CPU; the big model's API round trip), and cost per 1,000 messages. They are computed in plain Python in `classifier/metrics.py`, with unit tests.
+
+```bash
+pip install -e ".[dev,classifier]"     # adds PyTorch and transformers, about 1 GB
+python -m classifier.prepare_data      # downloads Bitext, writes the splits to classifier/data/
+python -m classifier.train             # fine-tunes DistilBERT into models/classifier/
+python -m classifier.compare --model <OpenRouter model id>   # writes classifier/results.md and the README table
+```
+
+`compare` makes about 380 short calls to the big model. Neither the Bitext data nor the trained model is committed: the dataset's license asks that copies keep it, and the model is about 270 MB. The scripts rebuild both.
+
 ## Quickstart (local, terminal chat)
 
 Requires Python 3.12+ and an [OpenRouter](https://openrouter.ai) API key.
@@ -254,6 +293,13 @@ evals/checks.py               # the checks and the judge
 evals/run.py                  # runs the cases per model, writes evals/results.md
 evals/runs/                   # saved runs with every transcript, written by evals/run.py
 evals/retrieval_calibration.md  # written by scripts/calibrate.py
+classifier/labels.py          # the 7 types, Bitext intent mapping, balanced split
+classifier/prepare_data.py    # downloads Bitext, writes classifier/data/ (git-ignored)
+classifier/test_messages.csv  # 100 hand-written test messages with labels
+classifier/train.py           # fine-tunes DistilBERT into models/classifier/ (git-ignored)
+classifier/llm_classifier.py  # the big model with structured output
+classifier/metrics.py         # accuracy, per-type F1, confusion matrix
+classifier/compare.py         # runs both, writes classifier/results.md and the README table
 tests/                        # pytest, no API calls
 ```
 
@@ -264,9 +310,12 @@ tests/                        # pytest, no API calls
 - **Memory and data are demo-grade.** Conversations live in RAM and are forgotten on restart; each deploy rebuilds the demo orders, returns and tickets.
 - **One process, one SQLite file.** Fine for a demo bot, not for many concurrent users.
 - **Transcripts are stored.** Tickets keep the conversation in SQLite and show it in the support channel, which must therefore stay private.
+- **The classifier isn't in the bot.** Step 7 measures it; routing messages with it is the next step.
 
 Production would add PostgreSQL with pgvector and a database-backed checkpointer, the shop's real order system behind the same tools, a web dashboard for support staff instead of a Telegram channel, tracing and alerts, and redaction and retention rules for personal data.
 
-## License
+## License and credits
 
 MIT. Fernhollow Outdoor, its policies, products, customers and orders are invented for this demo.
+
+The classifier is trained on the [Bitext Customer Support LLM Chatbot Training Dataset](https://huggingface.co/datasets/bitext/Bitext-customer-support-llm-chatbot-training-dataset), © Bitext Innovations, 2024, licensed under [CDLA-Sharing-1.0](https://cdla.dev/sharing-1-0/). This repo doesn't include the data; `classifier/prepare_data.py` downloads it from Hugging Face.

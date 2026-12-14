@@ -13,6 +13,10 @@ dist/
 # Generated data (rebuilt by scripts/setup.py)
 data/shop.db
 
+# Classifier data and model (rebuilt by classifier/prepare_data.py and classifier/train.py)
+classifier/data/
+models/
+
 # Editors and OS
 .idea/
 .vscode/
